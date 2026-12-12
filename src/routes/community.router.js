@@ -25,7 +25,7 @@ const tx = async fn => {
 
 async function getActivity(db, id, principal, lock = false) {
   const { rows } = await db.query(`
-    SELECT a.*, COALESCE(a.owner_id,g.owneruserid) AS effective_owner,
+    SELECT a.*, to_char(a.event_on,'YYYY-MM-DD') AS event_on, COALESCE(a.owner_id,g.owneruserid) AS effective_owner,
       EXISTS(SELECT 1 FROM ActivityParticipants p WHERE p.activity_id=a.id AND p.user_id=$2) AS user_member,
       EXISTS(SELECT 1 FROM ActivityParticipants p WHERE p.activity_id=a.id AND p.guest_id=$3) AS guest_member,
       EXISTS(SELECT 1 FROM ActivityParticipants p WHERE p.activity_id=a.id AND p.user_id=$2 AND p.role IN ('admin','responsible')) AS participant_manager
@@ -34,7 +34,7 @@ async function getActivity(db, id, principal, lock = false) {
     [id, principal.userId || null, principal.guestId || null]);
   const activity = rows[0];
   if (!activity) return null;
-  if (activity.effective_owner !== principal.userId && !activity.user_member && !activity.guest_member) return null;
+  if (activity.effective_owner !== principal.userId && activity.created_by !== principal.userId && !activity.user_member && !activity.guest_member) return null;
   return activity;
 }
 
@@ -103,6 +103,12 @@ router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
 });
 
 router.use(authenticateJWT);
+router.use((req, res, next) => {
+  if (!Number.isInteger(req.userId) || req.userId <= 0) {
+    return fail(res, 'Acceso inválido o vencido', 401);
+  }
+  next();
+});
 
 router.post('/guests', async (req, res) => {
   const name = String(req.body.name || '').trim(), email = normalizedEmail(req.body.email), phone = String(req.body.phone || '').trim() || null;
@@ -154,10 +160,33 @@ router.post('/natilleras/:id/ledger',async(req,res)=>{
   try{const row=await tx(async db=>{const actor=(await db.query('SELECT p.role,n.status FROM NatilleraParticipants p JOIN Natilleras n ON n.id=p.natillera_id WHERE p.natillera_id=$1 AND p.user_id=$2 FOR UPDATE OF n',[req.params.id,req.userId])).rows[0];if(!actor||!['admin','treasurer'].includes(actor.role)||actor.status!=='active')throw new Error('No autorizado');let finalAmount=kind==='general_expense'?-Math.abs(Number(amount)):kind==='late_fee'?Math.abs(Number(amount)):Number(amount);if(reversalOf){const original=(await db.query('SELECT * FROM NatilleraLedger WHERE id=$1 AND natillera_id=$2',[reversalOf,req.params.id])).rows[0];if(!original)throw new Error('Movimiento original inválido');finalAmount=-Number(original.amount);}const created=(await db.query('INSERT INTO NatilleraLedger(natillera_id,kind,amount,description,recorded_by) VALUES($1,$2,$3,$4,$5) RETURNING *',[req.params.id,kind,finalAmount,description.trim(),req.userId])).rows[0];await db.query("INSERT INTO AuditLog(actor_user_id,scope_type,scope_id,action,after_data) VALUES($1,'natillera',$2,$3,$4)",[req.userId,req.params.id,reversalOf?'ledger_reversed':'ledger_recorded',JSON.stringify({...created,reversalOf})]);return created;});res.status(201).json(row);}catch(error){fail(res,error.message,error.message==='No autorizado'?403:400);}
 });
 
+const activityTypes = ['secret_santa','raffle','sale','bazaar','bingo','game','food','other'];
+
+function validateActivityDetails({ name, eventOn, budget = null, description = null }) {
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) {
+    return 'Escribe un nombre de hasta 100 caracteres.';
+  }
+  const date = typeof eventOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(eventOn) ? new Date(eventOn + 'T00:00:00Z') : null;
+  if (!date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== eventOn || eventOn.startsWith('0000')) {
+    return 'Selecciona una fecha válida.';
+  }
+  if (budget !== null && (!['string','number'].includes(typeof budget) ||
+      !/^\d+(?:\.\d{1,2})?$/.test(String(budget)) || Number(budget) > 9999999999.99)) {
+    return 'Escribe un presupuesto válido con hasta dos decimales.';
+  }
+  if (description !== null && (typeof description !== 'string' || description.length > 500)) {
+    return 'Escribe una descripción de hasta 500 caracteres.';
+  }
+}
+
+const canEditActivity = (activity, userId) =>
+  activity.created_by === userId && activity.status === 'draft' && !activity.reconciled_at;
+
 router.post('/activities', async (req, res) => {
   const { type, name, eventOn, budget = null, description = null, natilleraId = null, participants = [], leaderUserId = null } = req.body;
-  const validTypes = ['secret_santa','raffle','sale','bazaar','bingo','game','food','other'];
-  if (!validTypes.includes(type) || !String(name || '').trim() || !/^\d{4}-\d{2}-\d{2}$/.test(eventOn || '') || !Array.isArray(participants)) return fail(res, 'Datos de actividad inválidos');
+  if (!activityTypes.includes(type) || !Array.isArray(participants)) return fail(res, 'Datos de actividad inválidos');
+  const validationError = validateActivityDetails(req.body);
+  if (validationError) return fail(res, validationError);
   try {
     const activity = await tx(async db => {
       if (natilleraId) {
@@ -184,7 +213,7 @@ router.post('/activities', async (req, res) => {
 router.get('/activities', async (req,res)=>{
   const {rows}=await pool.query(`SELECT DISTINCT a.id,a.type,a.name,to_char(a.event_on,'YYYY-MM-DD') event_on,a.budget,a.status,a.natillera_id,a.reconciled_at,a.created_at
     FROM Activities a LEFT JOIN Groups g ON g.id=a.group_id LEFT JOIN ActivityParticipants p ON p.activity_id=a.id
-    WHERE a.owner_id=$1 OR g.owneruserid=$1 OR p.user_id=$1 ORDER BY a.created_at DESC`,[req.userId]);
+    WHERE a.owner_id=$1 OR a.created_by=$1 OR g.owneruserid=$1 OR p.user_id=$1 ORDER BY a.created_at DESC`,[req.userId]);
   res.json(rows);
 });
 
@@ -206,7 +235,35 @@ router.get('/activities/:id', async (req, res) => {
     preparedWhatsapp=prepared.map(buildPreparedWhatsapp);
   }
   const winner=(await pool.query(`SELECT w.participant_id,w.number,COALESCE(u.name,g.name) name FROM ActivityParticipantWinners w JOIN ActivityParticipants p ON p.id=w.participant_id LEFT JOIN Users u ON u.id=p.user_id LEFT JOIN Guests g ON g.id=p.guest_id WHERE w.activity_id=$1`,[a.id])).rows[0]||null;
-  res.json({...a,participants,transactions,products:products.map(p=>({...p,stock:Number(p.stock)})),notifications,preparedWhatsapp,winner,summary:{income:Number(totals.income),costs:Number(totals.costs),adjustments:Number(totals.adjustments),net:Number(totals.income)-Number(totals.costs)+Number(totals.adjustments)}});
+  res.json({...a,canEdit:canEditActivity(a, req.userId),participants,transactions,products:products.map(p=>({...p,stock:Number(p.stock)})),notifications,preparedWhatsapp,winner,summary:{income:Number(totals.income),costs:Number(totals.costs),adjustments:Number(totals.adjustments),net:Number(totals.income)-Number(totals.costs)+Number(totals.adjustments)}});
+});
+
+router.put('/activities/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+    return fail(res, 'Actividad no encontrada', 404);
+  }
+  const { name, eventOn, budget = null, description = null } = req.body;
+  const validationError = validateActivityDetails(req.body);
+  if (validationError) return fail(res, validationError);
+
+  const result = await tx(async db => {
+    const activity = await getActivity(db, id, { userId: req.userId }, true);
+    if (!activity) return { status: 404, message: 'Actividad no encontrada' };
+    if (activity.created_by !== req.userId) return { status: 403, message: 'No autorizado' };
+    if (!canEditActivity(activity, req.userId)) {
+      return { status: 409, message: 'Solo se pueden editar las actividades en borrador.' };
+    }
+
+    const { rows } = await db.query(
+      `UPDATE Activities SET name=$2,event_on=$3,budget=$4,description=$5 WHERE id=$1
+       RETURNING id,name,to_char(event_on,'YYYY-MM-DD') AS event_on,budget,description`,
+      [activity.id, name.trim(), eventOn, budget, description],
+    );
+    return { activity: rows[0] };
+  });
+  if (!result.activity) return fail(res, result.message, result.status);
+  res.json(result.activity);
 });
 
 router.post('/activities/:id/invitations', async (req,res) => {
