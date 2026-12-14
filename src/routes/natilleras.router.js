@@ -237,7 +237,7 @@ router.post('/:id/loans', async (req,res) => {
       const d=await detail(client,n);
       if (Number(principal)>d.summary.available) throw new Error('El préstamo supera el dinero disponible');
       const borrower=(await client.query('SELECT id FROM Users WHERE id=$1 AND deleted_at IS NULL',[Number(userId)])).rows[0];
-      if(!borrower)throw new Error('El prestatario debe tener una cuenta activa en Mi Vaquita');
+      if(!borrower)throw new Error('El prestatario debe tener una cuenta activa en La Vaquichanchi');
       // El cronograma es una ESTIMACIÓN sobre saldo decreciente (si se
       // paga puntual mes a mes) para mostrar fechas y montos de
       // referencia; el interés que realmente se cobra al abonar (ver

@@ -33,7 +33,7 @@ export const sendTransactionalEmail = async ({ to, subject, html }) => {
   const response = await fetch(RESEND_API_URL, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: `Mi Vaquita <${from}>`, to: [String(to).trim().toLowerCase()], subject, html }),
+    body: JSON.stringify({ from: `La Vaquichanchi <${from}>`, to: [String(to).trim().toLowerCase()], subject, html }),
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
@@ -45,10 +45,10 @@ export const sendTransactionalEmail = async ({ to, subject, html }) => {
 export const sendPasswordResetEmail = async (toEmail, resetUrl) => {
   return sendTransactionalEmail({
       to: toEmail,
-      subject: 'Recupera tu contraseña de Mi Vaquita 🐄', html: `
+      subject: 'Recupera tu contraseña de La Vaquichanchi 🐄', html: `
         <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
           <h2 style="color: #ED1651;">Recupera tu contraseña</h2>
-          <p>Alguien (esperamos que hayas sido tú) pidió restablecer la contraseña de tu cuenta en Mi Vaquita.</p>
+          <p>Alguien (esperamos que hayas sido tú) pidió restablecer la contraseña de tu cuenta en La Vaquichanchi.</p>
           <p>
             <a href="${escapeHtml(resetUrl)}" style="background: #ED1651; color: #fff; padding: 12px 24px; border-radius: 999px; text-decoration: none; display: inline-block; font-weight: bold;">
               Elegir una nueva contraseña
@@ -61,7 +61,7 @@ export const sendPasswordResetEmail = async (toEmail, resetUrl) => {
 };
 
 export const sendInvitationEmail = (to, { activityName, claimUrl }) => sendTransactionalEmail({
-  to, subject: `Invitación a ${activityName} en Mi Vaquita`,
+  to, subject: `Invitación a ${activityName} en La Vaquichanchi`,
   html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">Te invitaron a ${escapeHtml(activityName)}</h2><p>Entra al enlace y crea tu PIN privado.</p><p><a href="${escapeHtml(claimUrl)}" style="background:#ed1651;color:white;padding:12px 20px;border-radius:999px;text-decoration:none">Aceptar invitación</a></p><p>El enlace vence y solo se puede usar una vez.</p></div>`,
 });
 
@@ -73,7 +73,7 @@ export const sendSecretSantaEmail = (to, { activityName, recipientName, eventOn,
 export const sendReminderEmail = (to, reminder) => sendTransactionalEmail({
   to,
   subject: `${reminder.timing==='overdue'?'Compromiso vencido':'Próximo compromiso'}: ${reminder.title}`,
-  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">${reminder.timing==='overdue'?'Tienes un compromiso vencido':'Recuerda esta fecha'}</h2><p><strong>${escapeHtml(reminder.title)}</strong></p><p>Fecha: ${escapeHtml(reminder.event_date)}</p><p><a href="${escapeHtml(`${String(process.env.FRONTEND_URL||'').replace(/\/$/,'')}${reminder.link}`)}" style="background:#ed1651;color:white;padding:12px 20px;border-radius:999px;text-decoration:none">Ver en Mi Vaquita</a></p></div>`,
+  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">${reminder.timing==='overdue'?'Tienes un compromiso vencido':'Recuerda esta fecha'}</h2><p><strong>${escapeHtml(reminder.title)}</strong></p><p>Fecha: ${escapeHtml(reminder.event_date)}</p><p><a href="${escapeHtml(`${String(process.env.FRONTEND_URL||'').replace(/\/$/,'')}${reminder.link}`)}" style="background:#ed1651;color:white;padding:12px 20px;border-radius:999px;text-decoration:none">Ver en La Vaquichanchi</a></p></div>`,
 });
 
 export default { sendPasswordResetEmail, sendInvitationEmail, sendSecretSantaEmail, sendReminderEmail, sendTransactionalEmail };

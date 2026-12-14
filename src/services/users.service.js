@@ -62,7 +62,7 @@ const UserService = () => {
 
   // Siempre se comporta igual exista o no el correo (no lanza si no
   // lo encuentra): así la respuesta al cliente nunca revela si un
-  // email está registrado o no en Mi Vaquita.
+  // email está registrado o no en La Vaquichanchi.
   const requestPasswordReset = async (email, frontendUrl) => {
     const user = await userModel.getByUsersEmailModel(String(email || '').trim().toLowerCase());
     if (!user) {

@@ -15,7 +15,7 @@ const fail = (res, message, status = 400) => res.status(status).json({ message }
 const hashToken = value => crypto.createHash('sha256').update(value).digest('hex');
 const normalizedEmail = value => value ? String(value).trim().toLowerCase() : null;
 const frontendUrl = () => String(process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
-export const buildPreparedWhatsapp = row => { const privateUrl=decryptDeliveryUrl(row.delivery_url); return {notificationId:row.id,participantId:row.participant_id,whatsappUrl:`https://wa.me/${String(row.phone||'').replace(/\D/g,'')}?text=${encodeURIComponent(`Tu asignación privada de ${row.name} ya está lista. Ábrela en Mi Vaquita: ${privateUrl}\n\nEl resultado no aparece en este mensaje. No compartas el enlace ni tu PIN.`)}`}; };
+export const buildPreparedWhatsapp = row => { const privateUrl=decryptDeliveryUrl(row.delivery_url); return {notificationId:row.id,participantId:row.participant_id,whatsappUrl:`https://wa.me/${String(row.phone||'').replace(/\D/g,'')}?text=${encodeURIComponent(`Tu asignación privada de ${row.name} ya está lista. Ábrela en La Vaquichanchi: ${privateUrl}\n\nEl resultado no aparece en este mensaje. No compartas el enlace ni tu PIN.`)}`}; };
 const tx = async fn => {
   const db = await pool.connect();
   try { await db.query('BEGIN'); const result = await fn(db); await db.query('COMMIT'); return result; }
@@ -99,7 +99,7 @@ router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
     LEFT JOIN NatilleraParticipantContributions c ON c.participant_id=p.id
     WHERE n.id=$1 AND (p.user_id=$2 OR p.guest_id=$3) GROUP BY p.id,n.id`,[req.params.id,req.principal.userId||null,req.principal.guestId||null])).rows[0];
   if(!participant)return fail(res,'Natillera no encontrada',404);
-  res.json({...participant,contributed:Number(participant.contributed),notice:'Registrado en Mi Vaquita · pagado por fuera'});
+  res.json({...participant,contributed:Number(participant.contributed),notice:'Registrado en La Vaquichanchi · pagado por fuera'});
 });
 
 router.use(authenticateJWT);
@@ -289,7 +289,7 @@ router.post('/activities/:id/invitations', async (req,res) => {
     const claimUrl=result.claimUrl;
     let emailStatus='not_applicable';
     if(result.participant.email){try{await sendInvitationEmail(result.participant.email,{activityName:result.activity.name,claimUrl});emailStatus='sent';}catch(error){emailStatus='failed';console.error('No se pudo enviar invitación:',error.message);}}
-    const whatsappUrl=result.participant.phone?`https://wa.me/${result.participant.phone.replace(/\D/g,'')}?text=${encodeURIComponent(`Te invitaron a ${result.activity.name} en Mi Vaquita. Abre ${claimUrl}`)}`:null;
+    const whatsappUrl=result.participant.phone?`https://wa.me/${result.participant.phone.replace(/\D/g,'')}?text=${encodeURIComponent(`Te invitaron a ${result.activity.name} en La Vaquichanchi. Abre ${claimUrl}`)}`:null;
     res.status(201).json({id:result.invitation.id,expiresAt:result.invitation.expires_at,emailStatus,whatsappUrl});
   }catch(error){fail(res,error.message,error.message==='No autorizado'?403:400);}
 });

@@ -9,7 +9,7 @@ export const requirePro = async (req, res, next) => {
   try {
     const isPro = await billingService.isUserPro(req.userId);
     if (!isPro) {
-      return res.status(403).json({ message: 'Esta función es exclusiva de Mi Vaquita Pro', code: 'PRO_REQUIRED' });
+      return res.status(403).json({ message: 'Esta función es exclusiva de La Vaquichanchi Pro', code: 'PRO_REQUIRED' });
     }
     next();
   } catch (error) {

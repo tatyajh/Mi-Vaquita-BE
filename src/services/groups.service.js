@@ -14,7 +14,7 @@ const GroupService = () => {
   const assertColorAllowed = async (color, userId) => {
     if (isFreeGroupColor(color)) return;
     if (await billingService.isUserPro(userId)) return;
-    throw new ProRequiredException('Los colores personalizados son una función de Mi Vaquita Pro. Elige uno de los colores gratuitos o actualiza tu plan.');
+    throw new ProRequiredException('Los colores personalizados son una función de La Vaquichanchi Pro. Elige uno de los colores gratuitos o actualiza tu plan.');
   };
 
   const create = async (newGroup) => {
