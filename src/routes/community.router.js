@@ -15,7 +15,25 @@ const fail = (res, message, status = 400) => res.status(status).json({ message }
 const hashToken = value => crypto.createHash('sha256').update(value).digest('hex');
 const normalizedEmail = value => value ? String(value).trim().toLowerCase() : null;
 const frontendUrl = () => String(process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
-export const buildPreparedWhatsapp = row => { const privateUrl=decryptDeliveryUrl(row.delivery_url); return {notificationId:row.id,participantId:row.participant_id,whatsappUrl:`https://wa.me/${String(row.phone||'').replace(/\D/g,'')}?text=${encodeURIComponent(`Tu asignación privada de ${row.name} ya está lista. Ábrela en La Vaquichanchi: ${privateUrl}\n\nEl resultado no aparece en este mensaje. No compartas el enlace ni tu PIN.`)}`}; };
+function whatsappNumber(phone) {
+  const digits = String(phone || '').replace(/\D/g, '').replace(/^00/, '');
+  return /^3\d{9}$/.test(digits) ? `57${digits}` : digits;
+}
+
+export const buildPreparedWhatsapp = row => {
+  const privateUrl = decryptDeliveryUrl(row.delivery_url);
+  const message = `Para: ${row.participant_name}
+
+Tu asignación privada de ${row.name} ya está lista. Ábrela en La Vaquichanchi: ${privateUrl}
+
+Si compartes este número, entrega el enlace solo a la persona indicada. No compartas su PIN.`;
+  return {
+    notificationId: row.id,
+    participantId: row.participant_id,
+    participantName: row.participant_name,
+    whatsappUrl: `https://wa.me/${whatsappNumber(row.phone)}?text=${encodeURIComponent(message)}`,
+  };
+};
 const tx = async fn => {
   const db = await pool.connect();
   try { await db.query('BEGIN'); const result = await fn(db); await db.query('COMMIT'); return result; }
@@ -233,7 +251,7 @@ router.get('/activities/:id', async (req, res) => {
   const notifications=(await pool.query('SELECT status,channel,COUNT(*)::int count FROM Notifications WHERE activity_id=$1 GROUP BY status,channel ORDER BY status,channel',[a.id])).rows;
   let preparedWhatsapp=[];
   if(a.effective_owner===req.userId){
-    const prepared=(await pool.query(`SELECT n.id,p.id participant_id,COALESCE(u.phone,g.phone) phone,a.name,n.delivery_url
+    const prepared=(await pool.query(`SELECT n.id,p.id participant_id,COALESCE(u.phone,g.phone) phone,COALESCE(u.name,g.name) participant_name,a.name,n.delivery_url
       FROM Notifications n JOIN Activities a ON a.id=n.activity_id JOIN ActivityParticipants p ON p.id=n.participant_id
       LEFT JOIN Users u ON u.id=p.user_id LEFT JOIN Guests g ON g.id=p.guest_id
       WHERE n.activity_id=$1 AND COALESCE(u.phone,g.phone) IS NOT NULL AND ((n.channel='whatsapp' AND n.status='prepared') OR (n.channel='email' AND n.status='failed'))`,[a.id])).rows;
@@ -288,8 +306,8 @@ router.post('/activities/:id/invitations', async (req,res) => {
     });
     const claimUrl=result.claimUrl;
     let emailStatus='not_applicable';
-    if(result.participant.email){try{await sendInvitationEmail(result.participant.email,{activityName:result.activity.name,claimUrl});emailStatus='sent';}catch(error){emailStatus='failed';console.error('No se pudo enviar invitación:',error.message);}}
-    const whatsappUrl=result.participant.phone?`https://wa.me/${result.participant.phone.replace(/\D/g,'')}?text=${encodeURIComponent(`Te invitaron a ${result.activity.name} en La Vaquichanchi. Abre ${claimUrl}`)}`:null;
+    if(result.participant.email){try{await sendInvitationEmail(result.participant.email,{activityName:result.activity.name,participantName:result.participant.name,claimUrl});emailStatus='sent';}catch(error){emailStatus='failed';console.error('No se pudo enviar invitación:',error.message);}}
+    const whatsappUrl=result.participant.phone?`https://wa.me/${whatsappNumber(result.participant.phone)}?text=${encodeURIComponent(`Para: ${result.participant.name}\n\nTe invitaron a ${result.activity.name} en La Vaquichanchi. Abre ${claimUrl}`)}`:null;
     res.status(201).json({id:result.invitation.id,expiresAt:result.invitation.expires_at,emailStatus,whatsappUrl});
   }catch(error){fail(res,error.message,error.message==='No autorizado'?403:400);}
 });
@@ -309,21 +327,20 @@ router.put('/activities/:id/exclusions', async(req,res)=>{
 });
 
 async function deliverAssignments(activityId, onlyFailed=false){
-  const rows=(await pool.query(`SELECT n.id notification_id,n.channel,n.delivery_url,p.id participant_id,COALESCE(u.email,g.email) email,COALESCE(u.phone,g.phone) phone,a.name,a.event_on,a.budget,COALESCE(ru.name,rg.name) recipient_name
+  const rows=(await pool.query(`SELECT n.id,n.channel,n.delivery_url,p.id participant_id,COALESCE(u.email,g.email) email,COALESCE(u.phone,g.phone) phone,COALESCE(u.name,g.name) participant_name,a.name,a.event_on,a.budget
     FROM Notifications n JOIN Activities a ON a.id=n.activity_id JOIN ActivityParticipants p ON p.id=n.participant_id
     LEFT JOIN Users u ON u.id=p.user_id LEFT JOIN Guests g ON g.id=p.guest_id
-    LEFT JOIN ActivityParticipants r ON r.id=p.recipient_participant_id LEFT JOIN Users ru ON ru.id=r.user_id LEFT JOIN Guests rg ON rg.id=r.guest_id
     WHERE n.activity_id=$1 AND n.status ${onlyFailed?"IN ('pending','failed')":"='pending'"}`,[activityId])).rows;
   const output=[];
   for(const row of rows){
     const decryptedUrl=decryptDeliveryUrl(row.delivery_url);
     if(row.channel==='whatsapp'){
-      output.push(buildPreparedWhatsapp({id:row.notification_id,participant_id:row.participant_id,phone:row.phone,name:row.name,delivery_url:row.delivery_url}));
-      await pool.query("UPDATE Notifications SET status='prepared',attempts=attempts+1,last_error=NULL WHERE id=$1",[row.notification_id]);
+      output.push(buildPreparedWhatsapp(row));
+      await pool.query("UPDATE Notifications SET status='prepared',attempts=attempts+1,last_error=NULL WHERE id=$1",[row.id]);
     }else try{
-      await sendSecretSantaEmail(row.email,{activityName:row.name,recipientName:row.recipient_name,eventOn:row.event_on,budget:row.budget,privateUrl:decryptedUrl||`${frontendUrl()}/actividades/${activityId}/privado`});
-      await pool.query("UPDATE Notifications SET status='sent',attempts=attempts+1,sent_at=NOW(),last_error=NULL WHERE id=$1",[row.notification_id]);
-    }catch(error){await pool.query("UPDATE Notifications SET status='failed',attempts=attempts+1,last_error=$2 WHERE id=$1",[row.notification_id,error.message.slice(0,500)]);if(row.phone)output.push(buildPreparedWhatsapp({id:row.notification_id,participant_id:row.participant_id,phone:row.phone,name:row.name,delivery_url:row.delivery_url}));}
+      await sendSecretSantaEmail(row.email,{activityName:row.name,participantName:row.participant_name,eventOn:row.event_on,budget:row.budget,privateUrl:decryptedUrl||`${frontendUrl()}/actividades/${activityId}/privado`});
+      await pool.query("UPDATE Notifications SET status='sent',attempts=attempts+1,sent_at=NOW(),last_error=NULL WHERE id=$1",[row.id]);
+    }catch(error){await pool.query("UPDATE Notifications SET status='failed',attempts=attempts+1,last_error=$2 WHERE id=$1",[row.id,error.message.slice(0,500)]);if(row.phone)output.push(buildPreparedWhatsapp(row));}
   }
   return output;
 }

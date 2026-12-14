@@ -60,14 +60,14 @@ export const sendPasswordResetEmail = async (toEmail, resetUrl) => {
   });
 };
 
-export const sendInvitationEmail = (to, { activityName, claimUrl }) => sendTransactionalEmail({
-  to, subject: `Invitación a ${activityName} en La Vaquichanchi`,
-  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">Te invitaron a ${escapeHtml(activityName)}</h2><p>Entra al enlace y crea tu PIN privado.</p><p><a href="${escapeHtml(claimUrl)}" style="background:#ed1651;color:white;padding:12px 20px;border-radius:999px;text-decoration:none">Aceptar invitación</a></p><p>El enlace vence y solo se puede usar una vez.</p></div>`,
+export const sendInvitationEmail = (to, { activityName, participantName, claimUrl }) => sendTransactionalEmail({
+  to, subject: `Invitación a ${activityName} en La Vaquichanchi${participantName ? ` para ${participantName}` : ''}`,
+  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">Te invitaron a ${escapeHtml(activityName)}</h2>${participantName ? `<p>Para: <strong>${escapeHtml(participantName)}</strong></p>` : ''}<p>Entra al enlace y crea tu PIN privado.</p><p><a href="${escapeHtml(claimUrl)}" style="background:#ed1651;color:white;padding:12px 20px;border-radius:999px;text-decoration:none">Aceptar invitación</a></p><p>El enlace vence y solo se puede usar una vez.</p></div>`,
 });
 
-export const sendSecretSantaEmail = (to, { activityName, recipientName, eventOn, budget, privateUrl }) => sendTransactionalEmail({
-  to, subject: `Tu amigo secreto en ${activityName}`,
-  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">Tu amigo secreto</h2><p>Te tocó <strong>${escapeHtml(recipientName)}</strong>.</p><p>Fecha: ${escapeHtml(eventOn)}${budget != null ? ` · Presupuesto orientativo: $${escapeHtml(budget)}` : ''}</p><p><a href="${escapeHtml(privateUrl)}">Ver mi asignación privada</a></p></div>`,
+export const sendSecretSantaEmail = (to, { activityName, participantName, eventOn, budget, privateUrl }) => sendTransactionalEmail({
+  to, subject: `Amigo secreto: enlace para ${participantName}`,
+  html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto"><h2 style="color:#65a930">${escapeHtml(activityName)}</h2><p>Para: <strong>${escapeHtml(participantName)}</strong></p><p>Tu asignación está lista en tu enlace privado. Si compartes este correo, entrega el enlace solo a la persona indicada.</p><p>Fecha: ${escapeHtml(eventOn)}${budget != null ? ` · Presupuesto orientativo: $${escapeHtml(budget)}` : ''}</p><p><a href="${escapeHtml(privateUrl)}">Ver mi asignación privada</a></p></div>`,
 });
 
 export const sendReminderEmail = (to, reminder) => sendTransactionalEmail({
