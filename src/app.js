@@ -19,7 +19,12 @@ import calendarRoutes from './routes/calendar.router.js';
 
 const app = express();
 await migrationsReady;
-const allowedOrigins = [process.env.FRONTEND_URL, ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:3000','http://127.0.0.1:3000'])].filter(Boolean).map(x=>x.replace(/\/$/,''));
+const browserOrigins = process.env.NODE_ENV === 'production'
+  ? ['https://vaquichanchi.com', 'https://mi-vaquita-fe.vercel.app']
+  : ['http://localhost:3000', 'http://127.0.0.1:3000'];
+const allowedOrigins = [process.env.FRONTEND_URL, ...browserOrigins]
+  .filter(Boolean)
+  .map(origin => origin.replace(/\/$/, ''));
 app.use(cors({ credentials: true, origin(origin,callback){ if(!origin||allowedOrigins.includes(origin.replace(/\/$/,'')))return callback(null,true); callback(new Error('Origen no permitido por CORS')); } }));
 // crossOriginResourcePolicy en 'cross-origin': el frontend en otro origen
 // (mi-vaquita-fe.vercel.app) necesita poder leer las respuestas de esta API;
