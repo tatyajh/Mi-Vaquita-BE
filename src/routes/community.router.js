@@ -72,13 +72,20 @@ router.post('/invitations/claim', rateLimit({ max: 8 }), async (req, res) => {
   if (!token || !/^\d{4,8}$/.test(String(pin || ''))) return fail(res, 'Token y PIN de 4 a 8 dígitos requeridos');
   try {
     const invitation = await tx(async db => {
-      const row = (await db.query(`SELECT * FROM Invitations WHERE token_hash=$1 AND revoked_at IS NULL AND claimed_at IS NULL AND expires_at>NOW() FOR UPDATE`, [hashToken(token)])).rows[0];
-      if (!row) throw new Error('La invitación no es válida, ya fue usada o venció');
+      const row = (await db.query(`SELECT * FROM Invitations WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>NOW() FOR UPDATE`, [hashToken(token)])).rows[0];
+      if (!row) throw new Error('La invitación no es válida o venció');
+      if (row.claimed_at) return null;
       const pinHash = await bcrypt.hash(String(pin), 10);
       await db.query('UPDATE Invitations SET pin_hash=$1,claimed_at=NOW() WHERE id=$2', [pinHash, row.id]);
       await db.query("INSERT INTO AuditLog(actor_guest_id,scope_type,scope_id,action,after_data) VALUES($1,$2,$3,'invitation_claimed',$4)", [row.guest_id,row.scope_type,row.scope_id,JSON.stringify({invitationId:row.id})]);
       return row;
     });
+    if (!invitation) {
+      return res.status(409).json({
+        code: 'INVITATION_ALREADY_CLAIMED',
+        message: 'Esta invitación ya tiene un PIN. Ingresa el PIN que creaste.',
+      });
+    }
     const accessToken = jwt.sign({ guestId: invitation.guest_id, scope: { type: invitation.scope_type, id: invitation.scope_id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
     res.json({ accessToken, scope: { type: invitation.scope_type, id: invitation.scope_id } });
   } catch (error) { fail(res, error.message); }
