@@ -3,10 +3,10 @@ const buckets = new Map();
 // Límite liviano por IP y ruta. En despliegues con varias instancias se debe
 // complementar con el límite del proveedor; aquí se evita abuso accidental
 // sin incorporar estado externo ni una dependencia adicional.
-export const rateLimit = ({ windowMs = 15 * 60_000, max = 10 } = {}) => (req, res, next) => {
+export const rateLimit = ({ windowMs = 15 * 60_000, max = 10, keyFor } = {}) => (req, res, next) => {
   const now = Date.now();
   if (buckets.size > 5000) for (const [bucketKey, value] of buckets) if (value.resetAt <= now) buckets.delete(bucketKey);
-  const key = `${req.ip || req.socket?.remoteAddress || 'unknown'}:${req.baseUrl}${req.path}`;
+  const key = `${keyFor ? keyFor(req) : (req.ip || req.socket?.remoteAddress || 'unknown')}:${req.baseUrl}${req.path}`;
   const current = buckets.get(key);
   if (!current || current.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
