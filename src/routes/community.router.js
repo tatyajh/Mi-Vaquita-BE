@@ -14,6 +14,10 @@ const router = Router();
 const fail = (res, message, status = 400) => res.status(status).json({ message });
 const hashToken = value => crypto.createHash('sha256').update(value).digest('hex');
 const normalizedEmail = value => value ? String(value).trim().toLowerCase() : null;
+const invitationRateKey = req => {
+  const token = String(req.body?.token || '');
+  return /^[a-f0-9]{64}$/i.test(token) ? hashToken(token) : 'invalid';
+};
 const frontendUrl = () => String(process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
 function whatsappNumber(phone) {
   const digits = String(phone || '').replace(/\D/g, '').replace(/^00/, '');
@@ -73,13 +77,17 @@ function guestOrUser(req, res, next) {
 }
 
 // Reclama una invitación de un solo uso y entrega una sesión limitada al alcance invitado.
-router.post('/invitations/claim', rateLimit({ max: 8 }), async (req, res) => {
+router.post('/invitations/claim', rateLimit({ max: 8, keyFor: invitationRateKey }), async (req, res) => {
   const { token, pin } = req.body;
-  if (!token || !/^\d{4,8}$/.test(String(pin || ''))) return fail(res, 'Token y PIN de 4 a 8 dígitos requeridos');
+  if (!/^[a-f0-9]{64}$/i.test(String(token || '')) || !/^\d{4,8}$/.test(String(pin || ''))) return fail(res, 'Token y PIN de 4 a 8 dígitos requeridos');
   try {
     const invitation = await tx(async db => {
-      const row = (await db.query(`SELECT * FROM Invitations WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>NOW() FOR UPDATE`, [hashToken(token)])).rows[0];
-      if (!row) throw new Error('La invitación no es válida o venció');
+      const row = (await db.query(`SELECT i.*, i.expires_at>NOW() AS unexpired,
+        EXISTS(SELECT 1 FROM Activities a WHERE i.scope_type='activity' AND a.id=i.scope_id
+          AND a.type='secret_santa' AND a.status IN ('drawn','closed')) AS recoverable
+        FROM Invitations i WHERE token_hash=$1 AND revoked_at IS NULL FOR UPDATE OF i`, [hashToken(token)])).rows[0];
+      if (!row || (!row.unexpired && !row.recoverable))
+        throw new Error('La invitación ya no está disponible. Pide que te la reenvíen.');
       if (row.claimed_at) return null;
       const pinHash = await bcrypt.hash(String(pin), 10);
       await db.query('UPDATE Invitations SET pin_hash=$1,claimed_at=NOW() WHERE id=$2', [pinHash, row.id]);
@@ -98,24 +106,38 @@ router.post('/invitations/claim', rateLimit({ max: 8 }), async (req, res) => {
 });
 
 // Una sesión invitada puede renovarse con su PIN, pero únicamente para su invitación.
-router.post('/invitations/access', rateLimit({ max: 8 }), async (req, res) => {
-  const { token, pin } = req.body;
-  const row = (await pool.query('SELECT * FROM Invitations WHERE token_hash=$1 AND revoked_at IS NULL AND claimed_at IS NOT NULL AND expires_at>NOW()', [hashToken(token || '')])).rows[0];
-  if(!row)return fail(res,'PIN o invitación inválidos',401);
-  if(row.locked_until&&new Date(row.locked_until)>new Date())return fail(res,'Demasiados intentos. Espera 15 minutos antes de volver a intentar.',429);
-  if(!row.pin_hash||!(await bcrypt.compare(String(pin||''),row.pin_hash))){
-    const attempts=Number(row.failed_pin_attempts||0)+1;
-    await pool.query(`UPDATE Invitations SET failed_pin_attempts=$1,locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '15 minutes' ELSE NULL END WHERE id=$2`,[attempts>=5?0:attempts,row.id]);
-    return fail(res,attempts>=5?'Demasiados intentos. El acceso quedó bloqueado durante 15 minutos.':'PIN o invitación inválidos',attempts>=5?429:401);
-  }
-  await pool.query('UPDATE Invitations SET failed_pin_attempts=0,locked_until=NULL WHERE id=$1',[row.id]);
-  const accessToken = jwt.sign({ guestId: row.guest_id, scope: { type: row.scope_type, id: row.scope_id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
-  res.json({ accessToken, scope: { type: row.scope_type, id: row.scope_id } });
+router.post('/invitations/access', rateLimit({ max: 30, keyFor: invitationRateKey }), async (req, res) => {
+  const token = String(req.body.token || ''), pin = String(req.body.pin || '');
+  if (!/^[a-f0-9]{64}$/i.test(token) || !/^\d{4,8}$/.test(pin))
+    return fail(res, 'PIN o invitación inválidos', 401);
+  const result = await tx(async db => {
+    const row = (await db.query(`SELECT i.*, i.expires_at>NOW() AS unexpired,
+      EXISTS(SELECT 1 FROM Activities a WHERE i.scope_type='activity' AND a.id=i.scope_id
+        AND a.type='secret_santa' AND a.status IN ('drawn','closed')) AS recoverable
+      FROM Invitations i WHERE token_hash=$1 AND revoked_at IS NULL AND claimed_at IS NOT NULL FOR UPDATE OF i`,
+      [hashToken(token)])).rows[0];
+    if (!row || (!row.unexpired && !row.recoverable)) return { invalid: true };
+    if (row.locked_until && new Date(row.locked_until) > new Date()) return { locked: true };
+    if (!row.pin_hash || !(await bcrypt.compare(pin, row.pin_hash))) {
+      const attempts = row.locked_until ? 1 : Number(row.failed_pin_attempts || 0) + 1;
+      await db.query(`UPDATE Invitations SET failed_pin_attempts=$1,
+        locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '15 minutes' ELSE NULL END WHERE id=$2`,
+        [attempts,row.id]);
+      return { invalid: true, locked: attempts >= 5 };
+    }
+    await db.query('UPDATE Invitations SET failed_pin_attempts=0,locked_until=NULL WHERE id=$1', [row.id]);
+    return { row };
+  });
+  if (result.locked) return fail(res, 'Demasiados intentos. Espera 15 minutos antes de volver a intentar.', 429);
+  if (result.invalid) return fail(res, 'PIN o invitación inválidos. Si cambió el enlace, usa la última invitación.', 401);
+  const accessToken = jwt.sign({ guestId: result.row.guest_id, scope: { type: result.row.scope_type, id: result.row.scope_id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
+  res.json({ accessToken, scope: { type: result.row.scope_type, id: result.row.scope_id } });
 });
 
 // El enlace fijo identifica la actividad. El PIN identifica al invitado que ya
 // aceptó su invitación. La fecha de vencimiento limita la aceptación inicial.
-router.post('/activities/:id/private/access', rateLimit({ max: 60 }), async (req, res) => {
+router.post('/activities/:id/private/access', rateLimit({ max: 30,
+  keyFor: req => hashToken(String(req.body.identifier || '').trim().toLowerCase().slice(0, 254)) }), async (req, res) => {
   const id = Number(req.params.id);
   const identifier = String(req.body.identifier || '').trim().toLowerCase();
   const pin = String(req.body.pin || '');
@@ -183,7 +205,7 @@ router.use(authenticateJWT);
 
 // Vincula la participación existente después de demostrar acceso al PIN.
 // Se conserva el ID del participante para mantener intactas todas las asignaciones.
-router.post('/activities/:id/link-participation', rateLimit({ max: 8 }), async (req, res) => {
+router.post('/activities/:id/link-participation', rateLimit({ max: 8, keyFor: req => req.userId }), async (req, res) => {
   let guest;
   try {
     guest = jwt.verify(String(req.body.guestAccessToken || ''), process.env.JWT_SECRET);
