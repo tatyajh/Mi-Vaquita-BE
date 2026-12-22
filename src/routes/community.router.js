@@ -13,6 +13,8 @@ export { encryptDeliveryUrl, decryptDeliveryUrl } from '../utils/private-url.cry
 const router = Router();
 const fail = (res, message, status = 400) => res.status(status).json({ message });
 const hashToken = value => crypto.createHash('sha256').update(value).digest('hex');
+const accessCodeHash = (activityId, participantId, code) =>
+  crypto.createHmac('sha256', process.env.JWT_SECRET).update(`${activityId}:${participantId}:${code}`).digest('hex');
 const normalizedEmail = value => value ? String(value).trim().toLowerCase() : null;
 const invitationRateKey = req => {
   const token = String(req.body?.token || '');
@@ -155,6 +157,7 @@ router.post('/activities/:id/private/access', rateLimit({ max: 30,
   const identifier = String(req.body.identifier || '').trim().toLowerCase();
   const pin = String(req.body.pin || '');
   const invalid = () => fail(res, 'El contacto o el PIN no son válidos.', 401);
+  const name = String(req.body.name || '').trim().toLowerCase().slice(0,100);
   const email = identifier.includes('@');
   const phone = email ? null : normalizeGuestPhone(identifier);
   if (!Number.isInteger(id) || id < 1 || id > 2147483647 || identifier.length > 254 ||
@@ -169,7 +172,8 @@ router.post('/activities/:id/private/access', rateLimit({ max: 30,
         AND i.claimed_at IS NOT NULL AND i.pin_hash IS NOT NULL
         AND a.type='secret_santa' AND p.recipient_participant_id IS NOT NULL
         AND ${email ? 'LOWER(TRIM(g.email))=$2' : "RIGHT(regexp_replace(COALESCE(g.phone,''),'[^0-9]','','g'),10)=RIGHT($2,10)"}
-      ORDER BY i.id DESC LIMIT 2 FOR UPDATE OF i`, [id, email ? identifier : phone]);
+      AND ($3='' OR LOWER(TRIM(g.name))=$3)
+      ORDER BY i.id DESC LIMIT 100 FOR UPDATE OF i`, [id, email ? identifier : phone, name]);
     const matches = email ? rows : rows.filter(row => normalizeGuestPhone(row.phone) === phone);
     if (matches.length !== 1) return { invalid: true };
     const invitation = matches[0];
@@ -177,7 +181,7 @@ router.post('/activities/:id/private/access', rateLimit({ max: 30,
     if (!(await bcrypt.compare(pin, invitation.pin_hash))) {
       const attempts = invitation.locked_until ? 1 : Number(invitation.failed_pin_attempts || 0) + 1;
       await db.query(`UPDATE Invitations SET failed_pin_attempts=$1,
-        locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '24 hours' ELSE NULL END WHERE id=$2`,
+        locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '15 minutes' ELSE NULL END WHERE id=$2`,
       [attempts, invitation.id]);
       return { locked: attempts >= 5, invalid: true };
     }
@@ -188,6 +192,61 @@ router.post('/activities/:id/private/access', rateLimit({ max: 30,
   if (result.invalid) return invalid();
   const accessToken = jwt.sign({ guestId: result.guestId, scope: { type: 'activity', id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
   res.json({ accessToken, scope: { type: 'activity', id } });
+});
+
+// El código privado permite crear o recuperar el PIN desde el enlace común.
+router.post('/activities/:id/set-private-pin', rateLimit({ max: 30,
+  keyFor: req => hashToken(String(req.body.identifier || '').trim().toLowerCase().slice(0, 254)) }), async (req, res) => {
+  const id = Number(req.params.id), name = String(req.body.name || '').trim().toLowerCase();
+  const identifier = String(req.body.identifier || '').trim().toLowerCase();
+  const code = String(req.body.code || ''), pin = String(req.body.pin || '');
+  const invalid = () => fail(res, 'Los datos o el código privado no son válidos. Pide otro código a la organización.', 401);
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647 || !name || name.length > 100 ||
+      identifier.length > 254 || !/^\d{10}$/.test(code) || !/^\d{4,8}$/.test(pin)) return invalid();
+  const email = identifier.includes('@'), phone = email ? null : normalizeGuestPhone(identifier);
+  if (email ? !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier) : !/^\d{10,15}$/.test(phone)) return invalid();
+  const result = await tx(async db => {
+    const activity = (await db.query(`SELECT id,created_by FROM Activities WHERE id=$1
+      AND type='secret_santa' AND status IN ('drawn','closed') FOR UPDATE`, [id])).rows[0];
+    if (!activity) return null;
+    const rows = (await db.query(`SELECT c.*,p.guest_id,g.email,g.phone FROM ActivityAccessCodes c
+      JOIN ActivityParticipants p ON p.id=c.participant_id JOIN Guests g ON g.id=p.guest_id
+      WHERE p.activity_id=$1 AND LOWER(TRIM(g.name))=$2 AND c.used_at IS NULL AND c.expires_at>NOW()
+      AND ${email ? 'LOWER(TRIM(g.email))=$3' : "RIGHT(regexp_replace(COALESCE(g.phone,''),'[^0-9]','','g'),10)=RIGHT($3,10)"}
+      FOR UPDATE OF c`, [id,name,email ? identifier : phone])).rows
+      .filter(row => email || normalizeGuestPhone(row.phone) === phone);
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    if (row.locked_until && new Date(row.locked_until) > new Date()) return null;
+    const expected = Buffer.from(accessCodeHash(id,row.participant_id,code),'hex');
+    const actual = Buffer.from(row.code_hash,'hex');
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual,expected)) {
+      const attempts = row.locked_until ? 1 : Number(row.failed_attempts) + 1;
+      await db.query(`UPDATE ActivityAccessCodes SET failed_attempts=$1,
+        locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '15 minutes' ELSE NULL END WHERE participant_id=$2`,
+      [attempts,row.participant_id]);
+      return null;
+    }
+    const pinHash = await bcrypt.hash(pin,10);
+    const invitation = (await db.query(`SELECT id FROM Invitations WHERE scope_type='activity'
+      AND scope_id=$1 AND guest_id=$2 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+    [id,row.guest_id])).rows[0];
+    if (invitation) {
+      await db.query(`UPDATE Invitations SET pin_hash=$1,claimed_at=NOW(),failed_pin_attempts=0,
+        locked_until=NULL WHERE id=$2`, [pinHash,invitation.id]);
+    } else {
+      await db.query(`INSERT INTO Invitations(scope_type,scope_id,guest_id,token_hash,pin_hash,claimed_at,expires_at,created_by)
+        VALUES('activity',$1,$2,$3,$4,NOW(),NOW()+INTERVAL '7 days',$5)`,
+      [id,row.guest_id,hashToken(crypto.randomBytes(32).toString('hex')),pinHash,activity.created_by]);
+    }
+    await db.query('UPDATE ActivityAccessCodes SET used_at=NOW() WHERE participant_id=$1', [row.participant_id]);
+    await db.query(`INSERT INTO AuditLog(actor_guest_id,scope_type,scope_id,action,after_data)
+      VALUES($1,'activity',$2,'participant_pin_set',$3)`, [row.guest_id,id,JSON.stringify({participantId:row.participant_id})]);
+    return { guestId:row.guest_id };
+  });
+  if (!result) return invalid();
+  const accessToken = jwt.sign({ guestId:result.guestId, scope:{ type:'activity', id } }, process.env.JWT_SECRET, { expiresIn:'12h' });
+  res.json({ accessToken, scope:{ type:'activity', id } });
 });
 
 router.get('/activities/:id/private', guestOrUser, async (req, res) => {
@@ -215,6 +274,26 @@ router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
 });
 
 router.use(authenticateJWT);
+
+router.post('/activities/:id/participants/:participantId/access-code', rateLimit({ max: 30, keyFor: req => req.userId }), async (req,res) => {
+  try {
+    const code = String(crypto.randomInt(1000000000,10000000000));
+    await tx(async db => {
+      const activity = await getActivity(db,req.params.id,{userId:req.userId},true);
+      if (!activity || activity.effective_owner !== req.userId || activity.type !== 'secret_santa' ||
+          !['drawn','closed'].includes(activity.status)) throw new Error('No autorizado.');
+      const participant = (await db.query(`SELECT id FROM ActivityParticipants
+        WHERE id=$1 AND activity_id=$2 AND guest_id IS NOT NULL AND recipient_participant_id IS NOT NULL`,
+      [req.params.participantId,activity.id])).rows[0];
+      if (!participant) throw new Error('El participante no tiene una asignación de invitado.');
+      await db.query(`INSERT INTO ActivityAccessCodes(participant_id,code_hash,expires_at)
+        VALUES($1,$2,NOW()+INTERVAL '15 minutes') ON CONFLICT(participant_id) DO UPDATE
+        SET code_hash=EXCLUDED.code_hash,expires_at=EXCLUDED.expires_at,used_at=NULL,failed_attempts=0,locked_until=NULL`,
+      [participant.id,accessCodeHash(activity.id,participant.id,code)]);
+    });
+    res.set('Cache-Control','no-store').json({ code, expiresInHours:24 });
+  } catch (error) { fail(res,error.message,400); }
+});
 
 router.post('/activities/:id/restore-invitation', rateLimit({ max: 20, keyFor: req => req.userId }), async (req, res) => {
   const token = String(req.body.token || '');
