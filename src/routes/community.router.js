@@ -180,6 +180,42 @@ router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
 });
 
 router.use(authenticateJWT);
+
+// Vincula la participación existente después de demostrar acceso al PIN.
+// Se conserva el ID del participante para mantener intactas todas las asignaciones.
+router.post('/activities/:id/link-participation', rateLimit({ max: 8 }), async (req, res) => {
+  let guest;
+  try {
+    guest = jwt.verify(String(req.body.guestAccessToken || ''), process.env.JWT_SECRET);
+    if (!guest.guestId || guest.scope?.type !== 'activity' ||
+        Number(guest.scope.id) !== Number(req.params.id)) throw new Error('invalid');
+  } catch {
+    return fail(res, 'Vuelve a entrar con el PIN de esta actividad.', 401);
+  }
+  try {
+    await tx(async db => {
+      const activity = await getActivity(db, req.params.id, { userId: req.userId }, true);
+      // Solo el organizador o un miembro de la actividad puede vincular desde aquí.
+      // El acceso del invitado se valida de nuevo contra la invitación vigente.
+      if (!activity) throw new Error('No tienes acceso a esta actividad.');
+      const invitation = await db.query(`SELECT id FROM Invitations WHERE scope_type='activity'
+        AND scope_id=$1 AND guest_id=$2 AND revoked_at IS NULL AND claimed_at IS NOT NULL
+        AND pin_hash IS NOT NULL FOR UPDATE`, [req.params.id, guest.guestId]);
+      if (!invitation.rowCount) throw new Error('La invitación ya no está disponible.');
+      const existing = await db.query('SELECT id FROM ActivityParticipants WHERE activity_id=$1 AND user_id=$2', [req.params.id, req.userId]);
+      if (existing.rowCount) throw new Error('Tu cuenta ya tiene una participación en esta actividad.');
+      const updated = await db.query(`UPDATE ActivityParticipants SET user_id=$1,guest_id=NULL
+        WHERE activity_id=$2 AND guest_id=$3 RETURNING id`, [req.userId, req.params.id, guest.guestId]);
+      if (updated.rowCount !== 1) throw new Error('No encontramos esa participación.');
+      await db.query(`INSERT INTO AuditLog(actor_user_id,scope_type,scope_id,action,after_data)
+        VALUES($1,'activity',$2,'participant_linked',$3)`,
+      [req.userId, req.params.id, JSON.stringify({ participantId: updated.rows[0].id })]);
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    fail(res, error.message, 409);
+  }
+});
 router.use((req, res, next) => {
   if (!Number.isInteger(req.userId) || req.userId <= 0) {
     return fail(res, 'Acceso inválido o vencido', 401);
