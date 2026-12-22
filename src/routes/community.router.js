@@ -76,6 +76,19 @@ function guestOrUser(req, res, next) {
   } catch { fail(res, 'Acceso inválido o vencido', 401); }
 }
 
+// Consulta el estado sin reclamar la invitación ni mostrar datos del sorteo.
+router.post('/invitations/status', rateLimit({ max: 30, keyFor: invitationRateKey }), async (req, res) => {
+  const token = String(req.body.token || '');
+  if (!/^[a-f0-9]{64}$/i.test(token)) return res.json({ state: 'unavailable' });
+  const row = (await pool.query(`SELECT i.claimed_at,i.revoked_at,i.expires_at>NOW() AS unexpired,
+    EXISTS(SELECT 1 FROM Activities a WHERE i.scope_type='activity' AND a.id=i.scope_id
+      AND a.type='secret_santa' AND a.status IN ('drawn','closed')) AS recoverable
+    FROM Invitations i WHERE token_hash=$1`, [hashToken(token)])).rows[0];
+  const state = !row ? 'unknown' : row.revoked_at ? 'revoked' :
+    (!row.unexpired && !row.recoverable) ? 'expired' : row.claimed_at ? 'claimed' : 'new';
+  res.set('Cache-Control', 'no-store').json({ state });
+});
+
 // Reclama una invitación de un solo uso y entrega una sesión limitada al alcance invitado.
 router.post('/invitations/claim', rateLimit({ max: 8, keyFor: invitationRateKey }), async (req, res) => {
   const { token, pin } = req.body;
