@@ -164,6 +164,11 @@ const queries = [
   `CREATE TABLE IF NOT EXISTS Invitations (id SERIAL PRIMARY KEY, scope_type VARCHAR(20) NOT NULL CHECK(scope_type IN ('activity','natillera')), scope_id INTEGER NOT NULL, guest_id INTEGER NOT NULL REFERENCES Guests(id), token_hash VARCHAR(64) NOT NULL UNIQUE, pin_hash VARCHAR(100), expires_at TIMESTAMP NOT NULL, claimed_at TIMESTAMP, revoked_at TIMESTAMP, created_by INTEGER NOT NULL REFERENCES Users(id), created_at TIMESTAMP NOT NULL DEFAULT NOW());`,
   `ALTER TABLE Invitations ADD COLUMN IF NOT EXISTS failed_pin_attempts INTEGER NOT NULL DEFAULT 0;`,
   `ALTER TABLE Invitations ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP;`,
+  `CREATE TABLE IF NOT EXISTS ActivityAccessCodes (
+    participant_id INTEGER PRIMARY KEY REFERENCES ActivityParticipants(id) ON DELETE CASCADE,
+    code_hash VARCHAR(64) NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP,
+    failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TIMESTAMP
+  );`,
   `CREATE TABLE IF NOT EXISTS Notifications (id SERIAL PRIMARY KEY, activity_id INTEGER REFERENCES Activities(id) ON DELETE CASCADE, participant_id INTEGER REFERENCES ActivityParticipants(id) ON DELETE CASCADE, kind VARCHAR(30) NOT NULL, channel VARCHAR(20) NOT NULL CHECK(channel IN ('email','whatsapp')), status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','failed')), idempotency_key VARCHAR(160) NOT NULL UNIQUE, attempts INTEGER NOT NULL DEFAULT 0, last_error VARCHAR(500), sent_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT NOW());`,
   `ALTER TABLE Notifications ADD COLUMN IF NOT EXISTS delivery_url VARCHAR(800);`,
   `ALTER TABLE Notifications DROP CONSTRAINT IF EXISTS notifications_status_check;`,
