@@ -20,6 +20,12 @@ function whatsappNumber(phone) {
   return /^3\d{9}$/.test(digits) ? `57${digits}` : digits;
 }
 
+// El teléfono se compara completo después de normalizar el indicativo local.
+function normalizeGuestPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '').replace(/^00/, '');
+  return /^3\d{9}$/.test(digits) ? `57${digits}` : digits;
+}
+
 export const buildPreparedWhatsapp = row => {
   const privateUrl = decryptDeliveryUrl(row.delivery_url);
   const message = `Para: ${row.participant_name}
@@ -105,6 +111,48 @@ router.post('/invitations/access', rateLimit({ max: 8 }), async (req, res) => {
   await pool.query('UPDATE Invitations SET failed_pin_attempts=0,locked_until=NULL WHERE id=$1',[row.id]);
   const accessToken = jwt.sign({ guestId: row.guest_id, scope: { type: row.scope_type, id: row.scope_id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
   res.json({ accessToken, scope: { type: row.scope_type, id: row.scope_id } });
+});
+
+// El enlace fijo identifica la actividad. El PIN identifica al invitado que ya
+// aceptó su invitación. La fecha de vencimiento limita la aceptación inicial.
+router.post('/activities/:id/private/access', rateLimit({ max: 60 }), async (req, res) => {
+  const id = Number(req.params.id);
+  const identifier = String(req.body.identifier || '').trim().toLowerCase();
+  const pin = String(req.body.pin || '');
+  const invalid = () => fail(res, 'El contacto o el PIN no son válidos.', 401);
+  const email = identifier.includes('@');
+  const phone = email ? null : normalizeGuestPhone(identifier);
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647 || identifier.length > 254 ||
+      !/^\d{4,8}$/.test(pin) || (email ? !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier) : !/^\d{10,15}$/.test(phone))) return invalid();
+
+  const result = await tx(async db => {
+    const { rows } = await db.query(`SELECT i.*, g.phone
+      FROM Invitations i JOIN Guests g ON g.id=i.guest_id
+      JOIN ActivityParticipants p ON p.guest_id=i.guest_id AND p.activity_id=i.scope_id
+      JOIN Activities a ON a.id=p.activity_id
+      WHERE i.scope_type='activity' AND i.scope_id=$1 AND i.revoked_at IS NULL
+        AND i.claimed_at IS NOT NULL AND i.pin_hash IS NOT NULL
+        AND a.type='secret_santa' AND p.recipient_participant_id IS NOT NULL
+        AND ${email ? 'LOWER(TRIM(g.email))=$2' : "RIGHT(regexp_replace(COALESCE(g.phone,''),'[^0-9]','','g'),10)=RIGHT($2,10)"}
+      ORDER BY i.id DESC LIMIT 2 FOR UPDATE OF i`, [id, email ? identifier : phone]);
+    const matches = email ? rows : rows.filter(row => normalizeGuestPhone(row.phone) === phone);
+    if (matches.length !== 1) return { invalid: true };
+    const invitation = matches[0];
+    if (invitation.locked_until && new Date(invitation.locked_until) > new Date()) return { locked: true };
+    if (!(await bcrypt.compare(pin, invitation.pin_hash))) {
+      const attempts = invitation.locked_until ? 1 : Number(invitation.failed_pin_attempts || 0) + 1;
+      await db.query(`UPDATE Invitations SET failed_pin_attempts=$1,
+        locked_until=CASE WHEN $1>=5 THEN NOW()+INTERVAL '24 hours' ELSE NULL END WHERE id=$2`,
+      [attempts, invitation.id]);
+      return { locked: attempts >= 5, invalid: true };
+    }
+    await db.query('UPDATE Invitations SET failed_pin_attempts=0,locked_until=NULL WHERE id=$1', [invitation.id]);
+    return { guestId: invitation.guest_id };
+  });
+  if (result.locked) return fail(res, 'Demasiados intentos. Inténtalo de nuevo cuando termine el bloqueo.', 429);
+  if (result.invalid) return invalid();
+  const accessToken = jwt.sign({ guestId: result.guestId, scope: { type: 'activity', id } }, process.env.JWT_SECRET, { expiresIn: '12h' });
+  res.json({ accessToken, scope: { type: 'activity', id } });
 });
 
 router.get('/activities/:id/private', guestOrUser, async (req, res) => {
