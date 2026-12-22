@@ -216,6 +216,37 @@ router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
 
 router.use(authenticateJWT);
 
+router.post('/activities/:id/restore-invitation', rateLimit({ max: 20, keyFor: req => req.userId }), async (req, res) => {
+  const token = String(req.body.token || '');
+  if (!/^[a-f0-9]{64}$/i.test(token)) return fail(res, 'Enlace de invitación inválido.');
+  try {
+    await tx(async db => {
+      const activity = await getActivity(db, req.params.id, { userId: req.userId }, true);
+      if (!activity || activity.effective_owner !== req.userId || activity.type !== 'secret_santa')
+        throw new Error('Solo la persona organizadora puede reactivar este enlace.');
+      const invitation = (await db.query(`SELECT i.* FROM Invitations i
+        JOIN ActivityParticipants p ON p.guest_id=i.guest_id AND p.activity_id=i.scope_id
+        WHERE i.token_hash=$1 AND i.scope_type='activity' AND i.scope_id=$2 FOR UPDATE OF i`,
+      [hashToken(token), activity.id])).rows[0];
+      if (!invitation) throw new Error('El enlace no corresponde a un invitado de esta actividad.');
+      if (!invitation.revoked_at) return;
+      const active = (await db.query(`SELECT * FROM Invitations WHERE scope_type='activity'
+        AND scope_id=$1 AND guest_id=$2 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [activity.id, invitation.guest_id])).rows[0];
+      const previousPin = invitation.pin_hash ? invitation : active?.pin_hash ? active : null;
+      await db.query(`UPDATE Invitations SET revoked_at=NOW() WHERE scope_type='activity'
+        AND scope_id=$1 AND guest_id=$2 AND revoked_at IS NULL`, [activity.id, invitation.guest_id]);
+      await db.query(`UPDATE Invitations SET revoked_at=NULL,expires_at=NOW()+INTERVAL '7 days',
+        pin_hash=$1,claimed_at=$2,failed_pin_attempts=0,locked_until=NULL WHERE id=$3`,
+      [previousPin?.pin_hash || null, previousPin?.claimed_at || null, invitation.id]);
+      await db.query(`INSERT INTO AuditLog(actor_user_id,scope_type,scope_id,action,after_data)
+        VALUES($1,'activity',$2,'invitation_restored',$3)`,
+      [req.userId, activity.id, JSON.stringify({ invitationId: invitation.id })]);
+    });
+    res.json({ ok: true });
+  } catch (error) { fail(res, error.message, 400); }
+});
+
 // Vincula la participación existente después de demostrar acceso al PIN.
 // Se conserva el ID del participante para mantener intactas todas las asignaciones.
 router.post('/activities/:id/link-participation', rateLimit({ max: 8, keyFor: req => req.userId }), async (req, res) => {
