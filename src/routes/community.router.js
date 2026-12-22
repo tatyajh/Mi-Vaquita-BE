@@ -162,7 +162,11 @@ router.get('/activities/:id/private', guestOrUser, async (req, res) => {
     FROM ActivityParticipants p LEFT JOIN ActivityParticipants r ON r.id=p.recipient_participant_id
     LEFT JOIN Users ru ON ru.id=r.user_id LEFT JOIN Guests rg ON rg.id=r.guest_id
     WHERE p.activity_id=$1 AND (p.user_id=$2 OR p.guest_id=$3)`, [a.id,req.principal.userId || null,req.principal.guestId || null])).rows[0];
-  res.json({ id:a.id,type:a.type,name:a.name,eventOn:a.event_on,budget:a.budget,status:a.status,myNumber:participant?.number,myRecipient:participant?.recipient_id ? { id:participant.recipient_id,name:participant.recipient_name } : null });
+  const isOrganizer = Boolean(req.principal.userId &&
+    (a.effective_owner === req.principal.userId || a.created_by === req.principal.userId));
+  res.json({ id:a.id,type:a.type,name:a.name,eventOn:a.event_on,budget:a.budget,status:a.status,
+    isOrganizer, isParticipant:Boolean(participant), myNumber:participant?.number,
+    myRecipient:participant?.recipient_id ? { id:participant.recipient_id,name:participant.recipient_name } : null });
 });
 
 router.get('/natilleras/:id/private', guestOrUser, async(req,res)=>{
